@@ -1,4 +1,4 @@
-# 替你点 · 手机版 AI 操控手机（v0.4.1 内测）
+# 替你点 · 手机版 AI 操控手机（v0.4.2 内测）
 
 借鉴 [skyphone](https://github.com/qybaihe/skyphone) 与 [freefall](https://github.com/walidboulanouar/freefall) 的思路，做成安卓手机上直接运行的版本：
 
@@ -38,6 +38,16 @@
 - 指令区新增开关「受限操作先问我」——**默认关闭**：发送、支付/购买/下单、授权/允许、删除/注销/清空、安装、密码框、验证码等不再弹窗等确认，模型提示词也不再让这些事 `ask`，全部直接执行。
 - 想恢复安全模式：在 App 里把「受限操作先问我」勾上即可，勾上后恢复原来的弹窗确认（30 秒不点算取消）。
 - 开关存 `Prefs` 的 `gate_on`（默认 `false`）；引擎运行中每次启动任务读取一次。
+
+### v0.4.2 新增：语音改用 DeepSeek 官方语音识别（零配置）
+
+- DeepSeek API 已开放独立 ASR 接口：`POST https://api.deepseek.com/v1/tools/asr`（multipart 字段 `file`；16 位 PCM WAV 或 Ogg Opus；≤8 MiB；≤120 秒；返回 `{text, duration_ms, request_id}`；限时价 0.39 元/小时音频）。
+- 本版路由（App 内语音与顶部条一致，`VoiceUtil.route`）：
+  1. 下面填了自定义 ASR 接口（base + model）→ 走 `{base}/audio/transcriptions`（硅基流动 / OpenAI whisper 等，行为同 v0.3）；
+  2. **没填 → 只要上方是 DeepSeek 且填了 Key（或单独填了 ASR Key）→ 自动用 DeepSeek `/v1/tools/asr`**，不需要再配置任何东西；App 自己录 16k 单声道 WAV 上传；
+  3. 都没有 → 回退手机自带非谷歌语音引擎。
+- 语音卡片的状态行会直接显示当前走哪条：「当前方式：DeepSeek 语音识别（用你的 DeepSeek Key，/v1/tools/asr）」。
+- 错误会带接口状态码与原因（400 格式/408 上传超时/413 超 8MB/429 太频繁/503 繁忙/504 超时）。
 
 ## v0.3 新增（相对 v0.2 的提速 + 语音）
 

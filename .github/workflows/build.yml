@@ -47,8 +47,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view v0.4.1 >/dev/null 2>&1 || gh release create v0.4.1 --title "v0.4.1 内测版" --notes "v0.4.1：新增「受限操作先问我」开关，默认关闭（发送/授权/支付/密码/验证码/删除/安装等不再弹窗、模型也不再 ask，全部直接执行）方便测试；可在 App 指令区重新勾选开启。" 
-          gh release upload v0.4.1 dist/phone-agent-debug.apk --clobber
+          gh release view v0.4.2 >/dev/null 2>&1 || gh release create v0.4.2 --title "v0.4.2 内测版" --notes "v0.4.2：语音改用 DeepSeek 官方语音识别（POST /v1/tools/asr，直接用已填的 DeepSeek Key，零配置）；填了自定义 ASR 接口的仍优先；都没有才回退手机自带引擎。"  
+          gh release upload v0.4.2 dist/phone-agent-debug.apk --clobber
 
       - name: Publish build log on failure
         if: failure()

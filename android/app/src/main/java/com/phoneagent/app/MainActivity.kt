@@ -173,7 +173,7 @@ class MainActivity : Activity() {
         root.addView(title)
 
         val sub = TextView(this).apply {
-            text = "填自己的 Key，让手机替你操作。v0.4.1 内测版"
+            text = "填自己的 Key，让手机替你操作。v0.4.2 内测版"
             textSize = 13f
             setTextColor(0xFF6B7280.toInt())
         }
@@ -258,7 +258,7 @@ class MainActivity : Activity() {
         }
         cardV.addView(voiceStatus)
         val vTip = TextView(this).apply {
-            text = "不填 = 用手机自带语音引擎（自动跳过谷歌）。想更稳可在下面填 OpenAI 兼容的语音识别接口，例如硅基流动：地址 https://api.siliconflow.cn/v1 ，模型 FunAudioLLM/SenseVoiceSmall 。"
+            text = "不用配置：DeepSeek 模式自动用 DeepSeek 官方语音识别（POST /v1/tools/asr，消耗你的 DeepSeek Key 额度，限时约 0.39 元/小时音频）。想换别的服务再在下面填 OpenAI 兼容 ASR 接口，例如硅基流动：地址 https://api.siliconflow.cn/v1 ，模型 FunAudioLLM/SenseVoiceSmall 。两者都没有时才用手机自带语音引擎（自动跳过谷歌）。"
             textSize = 12f
             setTextColor(0xFF6B7280.toInt())
         }
@@ -382,21 +382,10 @@ class MainActivity : Activity() {
     }
 
     private fun refreshVoiceStatus() {
-        val base = Prefs.getAsrBase(this).trim()
-        val model = Prefs.getAsrModel(this).trim()
-        if (base.isNotEmpty() && model.isNotEmpty()) {
-            voiceStatus.text = "当前方式：录音上传到你的 ASR 接口（$model）"
-            voiceStatus.setTextColor(0xFF374151.toInt())
-            return
-        }
-        val comp = VoiceUtil.pickComponent(this)
-        if (comp != null) {
-            voiceStatus.text = "当前方式：手机自带语音引擎（${VoiceUtil.labelOf(this, comp)}），不需要谷歌"
-            voiceStatus.setTextColor(0xFF374151.toInt())
-        } else {
-            voiceStatus.text = "没找到非谷歌的系统语音引擎：请在下面填一个 ASR 接口（如硅基流动）"
-            voiceStatus.setTextColor(0xFFDC2626.toInt())
-        }
+        val r = VoiceUtil.route(this)
+        voiceStatus.text = "当前方式：" + VoiceUtil.routeLabel(this)
+        val usable = r >= 0 || VoiceUtil.pickComponent(this) != null
+        voiceStatus.setTextColor(if (usable) 0xFF374151.toInt() else 0xFFDC2626.toInt())
     }
 
     private fun startRun() {
@@ -478,9 +467,9 @@ class MainActivity : Activity() {
         Prefs.setAsrBase(this, asrBaseInput.text.toString().trim())
         Prefs.setAsrKey(this, asrKeyInput.text.toString().trim())
         Prefs.setAsrModel(this, asrModelInput.text.toString().trim())
-        val base = Prefs.getAsrBase(this)
-        val model = Prefs.getAsrModel(this)
-        if (base.isNotEmpty() && model.isNotEmpty()) startRecordingForApi() else startSystemListening()
+        // 不用额外配置：DeepSeek 模式直接用 DeepSeek Key 走官方语音识别 /v1/tools/asr；
+        // 填了下面的 ASR 接口则优先走自定义接口；都不是才用手机自带语音引擎
+        if (VoiceUtil.route(this) >= 0) startRecordingForApi() else startSystemListening()
     }
 
     private fun stopVoice() {
@@ -557,16 +546,15 @@ class MainActivity : Activity() {
             return
         }
         voiceStatus.text = "识别中……"
-        val base = Prefs.getAsrBase(this)
-        val key = Prefs.getAsrKey(this)
-        val model = Prefs.getAsrModel(this)
+        val app = applicationContext
+        val modeLabel = if (VoiceUtil.route(this) == 1) "DeepSeek 语音识别" else "ASR 接口"
         Thread {
             try {
-                val text = AsrClient.transcribe(base, key, model, VoiceUtil.wavBytes(pcm))
+                val text = VoiceUtil.transcribe(app, VoiceUtil.wavBytes(pcm))
                 runOnUiThread { deliverVoiceText(text) }
             } catch (t: Throwable) {
                 runOnUiThread {
-                    voiceStatus.text = "识别失败：${t.message ?: "网络错误"}"
+                    voiceStatus.text = "${modeLabel}失败：${t.message ?: "网络错误"}"
                     voiceStatus.setTextColor(0xFFDC2626.toInt())
                 }
             }
@@ -576,9 +564,9 @@ class MainActivity : Activity() {
     private fun startSystemListening() {
         val comp = VoiceUtil.pickComponent(this)
         if (comp == null) {
-            voiceStatus.text = "没找到非谷歌的系统语音引擎：请在下面填 ASR 接口（如硅基流动）"
+            voiceStatus.text = "没有可用语音识别：先在上方填 DeepSeek Key（自动用官方语音识别），或在下面填 ASR 接口"
             voiceStatus.setTextColor(0xFFDC2626.toInt())
-            toast("这台手机只有谷歌语音或没有语音引擎，请先填 ASR 接口")
+            toast("没有可用语音识别：先填 DeepSeek Key，或填一个 ASR 接口")
             return
         }
         try {

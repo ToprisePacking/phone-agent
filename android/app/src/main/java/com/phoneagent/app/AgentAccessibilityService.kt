@@ -608,9 +608,7 @@ class AgentAccessibilityService : AccessibilityService() {
             main.post { refreshBar() }
             return
         }
-        val asrBase = Prefs.getAsrBase(this).trim()
-        val asrModel = Prefs.getAsrModel(this).trim()
-        if (asrBase.isNotEmpty() && asrModel.isNotEmpty()) startBarRecording() else startBarSystemRecognizer()
+        if (VoiceUtil.route(this) >= 0) startBarRecording() else startBarSystemRecognizer()
     }
 
     private fun startBarRecording() {
@@ -681,15 +679,14 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         barStatus = "识别中……"
         main.post { refreshBar() }
-        val base = Prefs.getAsrBase(this)
-        val key = Prefs.getAsrKey(this)
-        val model = Prefs.getAsrModel(this)
+        val ctx = applicationContext
+        val modeLabel = if (VoiceUtil.route(this) == 1) "DeepSeek 语音识别" else "ASR 接口"
         Thread {
             try {
-                val text = AsrClient.transcribe(base, key, model, VoiceUtil.wavBytes(pcm))
+                val text = VoiceUtil.transcribe(ctx, VoiceUtil.wavBytes(pcm))
                 main.post { handleBarVoice(text) }
             } catch (t: Throwable) {
-                barStatus = "识别失败：${t.message ?: "网络错误"}"
+                barStatus = "${modeLabel}失败：${t.message ?: "网络错误"}"
                 main.post { refreshBar() }
             }
         }.apply { name = "bar-voice-asr" }.start()
@@ -698,7 +695,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private fun startBarSystemRecognizer() {
         val comp = VoiceUtil.pickComponent(this)
         if (comp == null) {
-            barStatus = "没有非谷歌语音引擎，请在 App 里填 ASR 接口"
+            barStatus = "没有可用语音识别：填 DeepSeek Key 或 ASR 接口"
             main.post { refreshBar() }
             return
         }
