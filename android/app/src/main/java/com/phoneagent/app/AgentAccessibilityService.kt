@@ -3,6 +3,9 @@ package com.phoneagent.app
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -17,14 +20,18 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AgentAccessibilityService : AccessibilityService() {
 
     class NodeEntry(val id: Int, val node: AccessibilityNodeInfo)
 
-    class Snapshot(val text: String, val entries: List<NodeEntry>)
+    class Snapshot(val text: String, val entries: List<NodeEntry>, val pkg: String)
 
     private class Cand(
         val node: AccessibilityNodeInfo,
@@ -39,6 +46,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private var overlayRoot: LinearLayout? = null
     private var overlayText: TextView? = null
+    private var confirmRoot: LinearLayout? = null
 
     companion object {
         @Volatile
@@ -83,20 +91,49 @@ class AgentAccessibilityService : AccessibilityService() {
     fun takeSnapshot(): Snapshot {
         val entries = ArrayList<NodeEntry>()
         val sb = StringBuilder()
-        val root: AccessibilityNodeInfo? = try {
-            rootInActiveWindow
+
+        // 只取应用窗口（跳过输入法键盘窗口、系统栏），按层级从上到下
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        try {
+            val wins = windows
+            if (wins != null) {
+                val ordered = wins
+                    .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                    .sortedByDescending { it.layer }
+                for (w in ordered) {
+                    val r = try {
+                        w.root
+                    } catch (_: Throwable) {
+                        null
+                    } ?: continue
+                    if (r.packageName?.toString() == "com.android.systemui") continue
+                    roots.add(r)
+                }
+            }
         } catch (_: Throwable) {
-            null
         }
-        if (root == null) {
-            return Snapshot("（当前没有可读取的界面，可能在切换中）\n", entries)
+        if (roots.isEmpty()) {
+            val active = try {
+                rootInActiveWindow
+            } catch (_: Throwable) {
+                null
+            }
+            if (active != null) roots.add(active)
         }
-        sb.append("当前应用：").append(root.packageName?.toString().orEmpty()).append('\n')
+        if (roots.isEmpty()) {
+            return Snapshot("（当前没有可读取的界面，可能在切换中）\n", entries, "")
+        }
+        val names = roots.mapNotNull { it.packageName?.toString() }.distinct()
+        val pkg = names.firstOrNull().orEmpty()
+        sb.append("当前应用：").append(names.joinToString(", ")).append('\n')
 
         val cands = ArrayList<Cand>()
-        try {
-            gather(root, cands, 0, intArrayOf(0))
-        } catch (_: Throwable) {
+        for (r in roots) {
+            try {
+                gather(r, cands, 0, intArrayOf(0))
+            } catch (_: Throwable) {
+            }
+            if (cands.size >= 220) break
         }
 
         val seenKey = HashSet<String>()
@@ -136,7 +173,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         }
         if (entries.isEmpty()) sb.append("（屏幕上没有可识别的文字或控件）\n")
-        return Snapshot(sb.toString(), entries)
+        return Snapshot(sb.toString(), entries, pkg)
     }
 
     private fun gather(node: AccessibilityNodeInfo, out: MutableList<Cand>, depth: Int, counter: IntArray) {
@@ -247,8 +284,16 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         val args = Bundle()
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        try {
+            if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
+        } catch (_: Throwable) {
+        }
+        // 兜底：写入剪贴板后粘贴（部分 WebView / 定制输入框不支持 SET_TEXT）
         return try {
-            target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("agent", text))
+            Thread.sleep(150)
+            target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
         } catch (_: Throwable) {
             false
         }
@@ -307,16 +352,37 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun findScrollable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val found = ArrayList<AccessibilityNodeInfo>()
+        collectScrollable(node, found, 0)
+        if (found.isEmpty()) return null
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = -1L
+        for (n in found) {
+            try {
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                val area = r.width().toLong() * r.height().toLong()
+                if (area > bestArea) {
+                    bestArea = area
+                    best = n
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return best ?: found[0]
+    }
+
+    private fun collectScrollable(node: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>, depth: Int) {
+        if (out.size >= 40 || depth > 40) return
         try {
-            if (node.isScrollable && node.isVisibleToUser) return node
+            if (node.isScrollable && node.isVisibleToUser) out.add(node)
             for (i in 0 until node.childCount) {
                 val c = node.getChild(i) ?: continue
-                val r = findScrollable(c)
-                if (r != null) return r
+                collectScrollable(c, out, depth + 1)
+                if (out.size >= 40) break
             }
         } catch (_: Throwable) {
         }
-        return null
     }
 
     fun pressBack(): Boolean = try {
@@ -417,6 +483,92 @@ class AgentAccessibilityService : AccessibilityService() {
             overlayRoot = null
             overlayText = null
         }
+    }
+
+    // 敏感操作确认框：阻塞调用线程直到用户点「继续执行」/「取消」或超时
+    fun askConfirm(message: String, timeoutSec: Int = 30): Boolean {
+        val latch = CountDownLatch(1)
+        val result = AtomicBoolean(false)
+        main.post {
+            try {
+                val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                removeConfirmView()
+                val ll = LinearLayout(this)
+                ll.orientation = LinearLayout.VERTICAL
+                ll.setPadding(dp(16), dp(14), dp(16), dp(8))
+                ll.background = GradientDrawable().apply {
+                    setColor(0xF7FFFFFF.toInt())
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), 0xFFE5E7EB.toInt())
+                }
+                ll.elevation = dp(10).toFloat()
+
+                val tv = TextView(this)
+                tv.text = message
+                tv.textSize = 14f
+                tv.setTextColor(0xFF111827.toInt())
+                tv.maxWidth = dp(260)
+                ll.addView(tv)
+
+                val row = LinearLayout(this)
+                row.orientation = LinearLayout.HORIZONTAL
+                row.gravity = Gravity.END
+
+                val cancel = TextView(this)
+                cancel.text = "取消"
+                cancel.textSize = 14f
+                cancel.setTextColor(0xFF6B7280.toInt())
+                cancel.setPadding(dp(16), dp(12), dp(12), dp(8))
+                cancel.setOnClickListener {
+                    result.set(false)
+                    removeConfirmView()
+                    latch.countDown()
+                }
+
+                val ok = TextView(this)
+                ok.text = "继续执行"
+                ok.textSize = 14f
+                ok.setTextColor(0xFF2563EB.toInt())
+                ok.setPadding(dp(16), dp(12), dp(12), dp(8))
+                ok.setOnClickListener {
+                    result.set(true)
+                    removeConfirmView()
+                    latch.countDown()
+                }
+
+                row.addView(cancel)
+                row.addView(ok)
+                ll.addView(row)
+
+                val lp = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                )
+                lp.gravity = Gravity.CENTER
+                wm.addView(ll, lp)
+                confirmRoot = ll
+            } catch (_: Throwable) {
+                latch.countDown()
+            }
+        }
+        val answered = try {
+            latch.await(timeoutSec.toLong(), TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            false
+        }
+        main.post { removeConfirmView() }
+        return answered && result.get()
+    }
+
+    private fun removeConfirmView() {
+        try {
+            confirmRoot?.let { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) }
+        } catch (_: Throwable) {
+        }
+        confirmRoot = null
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()

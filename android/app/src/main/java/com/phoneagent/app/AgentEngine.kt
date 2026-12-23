@@ -37,7 +37,10 @@ object AgentLog {
 }
 
 object AgentEngine {
-    private const val MAX_STEPS = 15
+    private const val MAX_STEPS = 40
+
+    @Volatile
+    private var currentPkg: String = ""
 
     private val running = AtomicBoolean(false)
     private val stopFlag = AtomicBoolean(false)
@@ -79,6 +82,28 @@ object AgentEngine {
         }, 4500)
     }
 
+    // 等界面稳定：连续两次快照一致才返回（最多等约 3 秒）
+    private fun stableSnapshot(svc: AgentAccessibilityService): AgentAccessibilityService.Snapshot {
+        var prev = svc.takeSnapshot()
+        var stable = 0
+        var tries = 0
+        while (tries < 9 && stable < 1) {
+            try {
+                Thread.sleep(300)
+            } catch (_: InterruptedException) {
+            }
+            tries++
+            val cur = svc.takeSnapshot()
+            if (cur.text == prev.text) {
+                stable++
+            } else {
+                stable = 0
+                prev = cur
+            }
+        }
+        return prev
+    }
+
     private fun runLoop(app: Context, goal: String) {
         val svc = AgentAccessibilityService.instance
             ?: throw IllegalStateException("无障碍服务没有开启，请回 App 开启")
@@ -87,13 +112,25 @@ object AgentEngine {
 
         val system = systemPrompt()
         val done = ArrayList<String>()
-        var lastText = ""
-        var sameCount = 0
 
         AgentLog.log("开始：$goal（${cfg.provider} / ${cfg.model}）")
         svc.showOverlay("开始：$goal")
 
+        var snap = stableSnapshot(svc)
+        // 从本 App 里点「执行」时，先回桌面，避免第一步对着设置页乱点
+        if (snap.pkg == app.packageName) {
+            svc.pressHome()
+            try {
+                Thread.sleep(700)
+            } catch (_: InterruptedException) {
+            }
+            snap = stableSnapshot(svc)
+        }
+
+        var lastText = ""
+        var sameCount = 0
         var step = 0
+
         while (step < MAX_STEPS) {
             if (stopFlag.get()) {
                 AgentLog.log("已停止")
@@ -101,15 +138,16 @@ object AgentEngine {
                 return
             }
             step++
-            val snap = svc.takeSnapshot()
             if (snap.text == lastText) sameCount++ else sameCount = 0
             lastText = snap.text
-            if (sameCount >= 3) {
-                AgentLog.log("界面连续 3 步没有变化，已停止（可能被卡住或有弹窗挡住）")
+            if (sameCount >= 4) {
+                AgentLog.log("界面连续 4 步没有变化，已停止（可能被卡住或有弹窗挡住）")
                 endOverlay("卡住了，已停止")
                 return
             }
 
+            val remaining = MAX_STEPS - step + 1
+            currentPkg = snap.pkg
             val user = buildString {
                 append("用户目标：").append(goal).append("\n\n")
                 append("当前屏幕：\n").append(snap.text.take(6000))
@@ -119,6 +157,7 @@ object AgentEngine {
                 } else {
                     for ((i, d) in done.withIndex()) append(i + 1).append(". ").append(d).append('\n')
                 }
+                append("\n剩余步数：").append(remaining).append("\n")
                 append("\n请只输出下一步动作的 JSON：")
             }
 
@@ -149,8 +188,8 @@ object AgentEngine {
                         result = "失败：没有编号 $id 的元素"
                     } else {
                         val risk = riskReason(entry)
-                        if (risk != null) {
-                            terminal = "已暂停：操作「${label.take(16)}」涉及$risk，需要你人工确认"
+                        if (risk != null && !confirmRisk(svc, "要点「${label.take(20)}」", risk)) {
+                            terminal = "已取消（$risk）"
                         } else {
                             svc.showOverlay("第 $step 步 · 点击 $label")
                             result = if (svc.clickEntry(entry)) "成功" else "失败：点击无响应"
@@ -164,11 +203,14 @@ object AgentEngine {
                         result = "失败：没有编号 $id 的元素"
                     } else if (text.isEmpty()) {
                         result = "失败：没有给出要输入的内容"
-                    } else if (riskReason(entry) != null || isPasswordNode(entry)) {
-                        terminal = "已暂停：要往密码框/敏感输入框里输入，需要你人工确认"
                     } else {
-                        svc.showOverlay("第 $step 步 · 输入文字")
-                        result = if (svc.inputText(entry, text)) "成功" else "失败：输入无响应"
+                        val risk = riskReason(entry)
+                        if (risk != null && !confirmRisk(svc, "要在「${labelOf(entry).take(16)}」输入", risk)) {
+                            terminal = "已取消（$risk）"
+                        } else {
+                            svc.showOverlay("第 $step 步 · 输入文字")
+                            result = if (svc.inputText(entry, text)) "成功" else "失败：输入无响应"
+                        }
                     }
                 }
 
@@ -226,21 +268,31 @@ object AgentEngine {
             }
 
             if (terminal != null) {
-                AgentLog.log("安全暂停：$terminal")
+                AgentLog.log(terminal)
                 endOverlay(terminal)
                 return
             }
 
             AgentLog.log("$summary → $result")
             done.add("$summary → $result")
+            if (done.size > 30) done.removeAt(0)
+
             try {
-                Thread.sleep(900)
+                Thread.sleep(450)
             } catch (_: InterruptedException) {
             }
+            snap = stableSnapshot(svc)
         }
 
         AgentLog.log("已到最大步数 $MAX_STEPS，停止")
         endOverlay("到 $MAX_STEPS 步上限，已停止")
+    }
+
+    private fun confirmRisk(svc: AgentAccessibilityService, what: String, reason: String): Boolean {
+        if (stopFlag.get()) return false
+        svc.showOverlay("等待确认：$reason")
+        AgentLog.log("需要确认：$what（检测到「$reason」）")
+        return svc.askConfirm("$what\n检测到「$reason」，继续执行吗？", 30)
     }
 
     private val RISK_WORDS = listOf(
@@ -267,8 +319,7 @@ object AgentEngine {
         } catch (_: Throwable) {
         }
         val s = sb.toString()
-        val hit = RISK_WORDS.firstOrNull { s.contains(it) }
-        return hit
+        return RISK_WORDS.firstOrNull { s.contains(it) }
     }
 
     private fun isPasswordNode(entry: AgentAccessibilityService.NodeEntry?): Boolean {
@@ -335,11 +386,15 @@ object AgentEngine {
 规则：
 1. 每次只做一步，做完会给你新的屏幕元素列表。
 2. 只能使用列表里真实出现的编号，不能编造。没有编号的东西不要点。
-3. type 动作会先聚焦该输入框并整体替换里面的内容，输入前不用再单独点它。
-4. 想往下看列表或页面时用 scroll，direction 可填 down 或 up。
-5. 如果当前应用是 com.phoneagent.app（就是本 App 自己），先用 open_app 或 home 离开，别在本 App 里面点。
-6. 目标完成后必须输出 done，text 用一句话说清结果。
-7. 遇到需要密码、支付、验证码、人脸等必须由人完成的事情，输出 ask 说明原因；不要尝试绕过。
-8. 用最少的步骤完成目标。
+3. type 会先聚焦输入框并整体替换里面的内容，输入前不用再点它。如果输入后界面没变，可能是没点中输入框：先 click 输入框，再 type。
+4. 动作执行后如果界面和上一步完全一样，说明这一步没生效或点错了入口：立刻换一个元素、先 scroll 找、或 back 回上一层，不要重复同一个动作。
+5. 目标元素不在当前列表里：先 scroll（down 往下看 / up 往上看）；还没有就 back 退到上一层再找；不要原地不动。
+6. 如果当前应用是 com.phoneagent.app（就是本 App 自己），马上 open_app 或 home 离开它。
+7. 复杂目标先在脑子里拆成 2~3 段路线（例如：打开微信 → 搜索联系人 → 发消息），每次动作都要向目标推进一步。
+8. 出现权限/确认弹窗时先处理弹窗（如 允许 / 仅在使用时允许 / 我知道了）；系统可能会弹确认框请用户确认，按提示点继续即可。
+9. 目标完成后必须输出 done，text 用一句话说清结果。
+10. 需要密码、支付、验证码、人脸等必须由人完成的事，输出 ask 说明原因；不要尝试绕过。
+11. 用户消息里有「剩余步数」。剩余 <= 3 时，尽快 done 或 ask，不要开始新的复杂步骤。
+12. 用最少的步骤完成目标。
     """.trimIndent()
 }
