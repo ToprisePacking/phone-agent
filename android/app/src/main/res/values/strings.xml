@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">替你点</string>
+    <string name="service_label">替你点 · 自动操作</string>
+    <string name="accessibility_description">用于读取当前屏幕的界面文字和控件，并按你在「替你点」里下达的指令模拟点击、输入、滑动。只在你主动发起任务时工作。</string>
+</resources>
