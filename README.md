@@ -1,4 +1,4 @@
-# 替你点 · 手机版 AI 操控手机（v0.2.0 内测）
+# 替你点 · 手机版 AI 操控手机（v0.3.0 内测）
 
 借鉴 [skyphone](https://github.com/qybaihe/skyphone) 与 [freefall](https://github.com/walidboulanouar/freefall) 的思路，做成安卓手机上直接运行的版本：
 
@@ -21,7 +21,7 @@
 3. 输入要它做的事（或点「语音」说话），点「执行」
 4. 回到桌面/目标 App，等它操作。屏幕顶部会出现状态条（第几步、在做什么），**随时点「停止」**。
 
-## v0.2 能做的事（相对 v0.1 的加固）
+## v0.3 能做的事（相对 v0.2 的提速 + 语音）
 
 - 支持的动作：点击、输入文字、滚动、返回、回桌面、按名称打开 App、等待、done / ask
 - 最多 40 步；每步动作后自动等界面稳定再截图（最多等 3 秒）
@@ -31,6 +31,13 @@
 - 在本 App 里点执行后自动回桌面起步，不会对着设置页乱点
 - 连续 4 步界面无变化才判定卡住
 - 支持 DeepSeek / OpenAI / OpenAI 兼容接口
+
+### v0.3 新增
+- **提速**：动作后改为「界面变化事件」驱动等待（通常 ~0.3s，旧版固定 ~0.75s 起）；快照去掉坐标、标记压缩成单字（点/填/滚/√/□），单屏最多 80 项、4200 字；历史只带最近 12 条；请求加 max_tokens=160（非 OpenAI）。每步预计省 0.6~1.2 秒。
+- **语音输入（不依赖谷歌）**：
+  - 不填 ASR 接口 = 用手机自带语音引擎（自动枚举 `android.speech.RecognitionService`，**跳过 google/gms/vending 包**；小米/华为/OPPO/vivo 国行自带引擎都走这条）。
+  - 填了 ASR 接口 = App 自己录 WAV（16k 单声道）→ `POST {Base}/audio/transcriptions`（multipart），兼容硅基流动 `https://api.siliconflow.cn/v1` + `FunAudioLLM/SenseVoiceSmall`、OpenAI `whisper-1` 等。
+  - 需要麦克风权限（首次点语音时申请）。
 
 ## 已知边界
 

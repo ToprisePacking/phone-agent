@@ -41,8 +41,9 @@ object LlmClient {
             val body = JSONObject()
                 .put("model", cfg.model)
                 .put("messages", messages)
-                .put("temperature", 0.1)
+                .put("temperature", 0.0)
                 .put("stream", false)
+            if (cfg.provider != "openai") body.put("max_tokens", 160)
 
             OutputStreamWriter(conn.outputStream, "UTF-8").use { w ->
                 w.write(body.toString())

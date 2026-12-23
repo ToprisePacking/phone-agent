@@ -3,6 +3,7 @@ package com.phoneagent.app
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -82,26 +83,61 @@ object AgentEngine {
         }, 4500)
     }
 
-    // 等界面稳定：连续两次快照一致才返回（最多等约 3 秒）
+    // 起始快照：连续两次一致（最多约 1.5 秒）
     private fun stableSnapshot(svc: AgentAccessibilityService): AgentAccessibilityService.Snapshot {
         var prev = svc.takeSnapshot()
-        var stable = 0
         var tries = 0
-        while (tries < 9 && stable < 1) {
+        while (tries < 6) {
             try {
-                Thread.sleep(300)
+                Thread.sleep(140)
             } catch (_: InterruptedException) {
             }
             tries++
             val cur = svc.takeSnapshot()
-            if (cur.text == prev.text) {
-                stable++
-            } else {
-                stable = 0
-                prev = cur
-            }
+            if (cur.text == prev.text) return cur
+            prev = cur
         }
         return prev
+    }
+
+    // 动作后等界面响应：有界面事件就等它安静；没反应最多等 450ms 就抓图（旧版固定等 750ms 起步）
+    private fun settleSnapshot(svc: AgentAccessibilityService, expectChange: Boolean): AgentAccessibilityService.Snapshot {
+        if (!expectChange) return svc.takeSnapshot()
+        val t0 = SystemClock.uptimeMillis()
+        val seq0 = svc.uiEvents
+        while (SystemClock.uptimeMillis() - t0 < 450 && svc.uiEvents == seq0) {
+            try {
+                Thread.sleep(25)
+            } catch (_: InterruptedException) {
+            }
+        }
+        var last = svc.lastUiEventAt
+        while (true) {
+            val now = SystemClock.uptimeMillis()
+            if (now - last >= 170 || now - t0 >= 2200) break
+            try {
+                Thread.sleep(30)
+            } catch (_: InterruptedException) {
+            }
+            if (svc.lastUiEventAt != last) last = svc.lastUiEventAt
+        }
+        var a = svc.takeSnapshot()
+        try {
+            Thread.sleep(110)
+        } catch (_: InterruptedException) {
+        }
+        var b = svc.takeSnapshot()
+        var extra = 0
+        while (a.text != b.text && extra < 6) {
+            extra++
+            try {
+                Thread.sleep(160)
+            } catch (_: InterruptedException) {
+            }
+            a = b
+            b = svc.takeSnapshot()
+        }
+        return b
     }
 
     private fun runLoop(app: Context, goal: String) {
@@ -155,7 +191,9 @@ object AgentEngine {
                 if (done.isEmpty()) {
                     append("（还没做任何动作）\n")
                 } else {
-                    for ((i, d) in done.withIndex()) append(i + 1).append(". ").append(d).append('\n')
+                    val recent = done.takeLast(12)
+                    val baseIndex = done.size - recent.size
+                    for ((i, d) in recent.withIndex()) append(baseIndex + i + 1).append(". ").append(d).append('\n')
                 }
                 append("\n剩余步数：").append(remaining).append("\n")
                 append("\n请只输出下一步动作的 JSON：")
@@ -277,11 +315,7 @@ object AgentEngine {
             done.add("$summary → $result")
             if (done.size > 30) done.removeAt(0)
 
-            try {
-                Thread.sleep(450)
-            } catch (_: InterruptedException) {
-            }
-            snap = stableSnapshot(svc)
+            snap = settleSnapshot(svc, name != "wait")
         }
 
         AgentLog.log("已到最大步数 $MAX_STEPS，停止")
@@ -368,8 +402,9 @@ object AgentEngine {
 
     private fun systemPrompt(): String = """
 你是安卓手机操作助手。你会收到当前屏幕的元素列表，每行格式：
-[编号] "文字" 标记 @x,y
-标记含义：可点=可点击；输入框=可以输入文字；可滚动=可以滑动；checked=true/false=是否选中；[密码框]=密码输入框。
+[编号] 文字 标记
+标记：点=可点击  填=可输入文字  滚=可滑动  √=已选中  □=可勾选
+没有标记的纯文字是屏幕内容（只能读）；要操作它，请点相邻带「点」的元素。
 
 你每次只输出一个 JSON 对象，代表一步动作。不要输出任何解释，不要用 Markdown 代码块。
 可用动作：

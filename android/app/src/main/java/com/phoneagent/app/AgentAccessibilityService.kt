@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.WindowManager
@@ -68,7 +69,18 @@ class AgentAccessibilityService : AccessibilityService() {
         AgentLog.log("无障碍服务已连接")
     }
 
+    // 界面变化事件计数，供引擎判断“动作后界面有没有动、动完了没有”
+    @Volatile
+    var lastUiEventAt: Long = 0L
+        private set
+
+    @Volatile
+    var uiEvents: Long = 0L
+        private set
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        lastUiEventAt = SystemClock.uptimeMillis()
+        uiEvents++
     }
 
     override fun onInterrupt() {
@@ -153,7 +165,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (covered) continue
             }
             kept.add(c)
-            if (kept.size >= 110) break
+            if (kept.size >= 80) break
         }
 
         for (c in kept) {
@@ -163,11 +175,11 @@ class AgentAccessibilityService : AccessibilityService() {
             if (c.label.isEmpty()) {
                 sb.append(simpleClass(c.node.className?.toString()))
             } else {
-                sb.append('"').append(c.label.take(70)).append('"')
+                sb.append(c.label.take(48))
             }
             if (c.flags.isNotEmpty()) sb.append(' ').append(c.flags)
-            sb.append(" @").append(c.centerX).append(',').append(c.centerY).append('\n')
-            if (sb.length > 6500) {
+            sb.append('\n')
+            if (sb.length > 4200) {
                 sb.append("…（元素过多，已截断）\n")
                 break
             }
@@ -197,10 +209,10 @@ class AgentAccessibilityService : AccessibilityService() {
                 }
                 if (label.isNotEmpty() || editable || scrollable) {
                     val marks = ArrayList<String>()
-                    if (clickable) marks.add("可点")
-                    if (editable) marks.add("输入框")
-                    if (scrollable) marks.add("可滚动")
-                    if (checkable) marks.add("checked=" + node.isChecked)
+                    if (clickable) marks.add("点")
+                    if (editable) marks.add("填")
+                    if (scrollable) marks.add("滚")
+                    if (checkable) marks.add(if (node.isChecked) "√" else "□")
                     val r = Rect()
                     node.getBoundsInScreen(r)
                     out.add(Cand(node, label, marks.joinToString(","), r, clickable, r.centerX(), r.centerY()))

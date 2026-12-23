@@ -30,4 +30,28 @@ object Prefs {
     fun setBaseUrl(c: Context, v: String) {
         sp(c).edit().putString("base_url", v).apply()
     }
+
+    fun getAsrBase(c: Context): String = sp(c).getString("asr_base", "") ?: ""
+
+    fun setAsrBase(c: Context, v: String) {
+        sp(c).edit().putString("asr_base", v).apply()
+    }
+
+    fun getAsrKey(c: Context): String = sp(c).getString("asr_key", "") ?: ""
+
+    fun setAsrKey(c: Context, v: String) {
+        sp(c).edit().putString("asr_key", v).apply()
+    }
+
+    fun getAsrModel(c: Context): String = sp(c).getString("asr_model", "") ?: ""
+
+    fun setAsrModel(c: Context, v: String) {
+        sp(c).edit().putString("asr_model", v).apply()
+    }
+
+    fun getVoiceEngine(c: Context): String = sp(c).getString("voice_engine", "") ?: ""
+
+    fun setVoiceEngine(c: Context, v: String) {
+        sp(c).edit().putString("voice_engine", v).apply()
+    }
 }
