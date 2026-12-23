@@ -249,7 +249,7 @@ object AgentEngine {
         "发送", "授权", "安装", "允许", "同意并", "确认授权", "验证码", "密码"
     )
 
-    private fun riskReason(entry: NodeEntry?): String? {
+    private fun riskReason(entry: AgentAccessibilityService.NodeEntry?): String? {
         if (entry == null) return null
         if (isPasswordNode(entry)) return "密码框"
         val sb = StringBuilder()
@@ -271,7 +271,7 @@ object AgentEngine {
         return hit
     }
 
-    private fun isPasswordNode(entry: NodeEntry?): Boolean {
+    private fun isPasswordNode(entry: AgentAccessibilityService.NodeEntry?): Boolean {
         if (entry == null) return false
         try {
             if (entry.node.isPassword) return true
@@ -287,7 +287,7 @@ object AgentEngine {
         return false
     }
 
-    private fun labelOf(entry: NodeEntry?): String {
+    private fun labelOf(entry: AgentAccessibilityService.NodeEntry?): String {
         if (entry == null) return ""
         return try {
             val t = entry.node.text?.toString().orEmpty()
