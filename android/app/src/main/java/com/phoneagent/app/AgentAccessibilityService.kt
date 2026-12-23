@@ -8,9 +8,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.hardware.HardwareBuffer
+import android.view.Display
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -307,16 +310,96 @@ class AgentAccessibilityService : AccessibilityService() {
         return tapAt(r.centerX().toFloat(), r.centerY().toFloat())
     }
 
-    fun tapAt(x: Float, y: Float): Boolean {
+    fun tapAt(x: Float, y: Float): Boolean = tapPx(x, y, 70L)
+
+    private fun tapPx(x: Float, y: Float, durationMs: Long): Boolean {
         return try {
             val path = Path()
             path.moveTo(x, y)
             val gesture = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
+                .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(20L, 3000L)))
                 .build()
             dispatchGesture(gesture, null, null)
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    // 归一化坐标（0~1000，左上为原点）→ 屏幕像素，供看图模式点按/长按
+    fun tapNormalized(nx: Float, ny: Float, long: Boolean = false): Boolean {
+        val dm = resources.displayMetrics
+        return tapPx(nx / 1000f * dm.widthPixels, ny / 1000f * dm.heightPixels, if (long) 650L else 70L)
+    }
+
+    // 归一化坐标滑动/拖拽
+    fun swipeNormalized(x1: Float, y1: Float, x2: Float, y2: Float, ms: Int = 300): Boolean {
+        val dm = resources.displayMetrics
+        return try {
+            val path = Path()
+            path.moveTo(x1 / 1000f * dm.widthPixels, y1 / 1000f * dm.heightPixels)
+            path.lineTo(x2 / 1000f * dm.widthPixels, y2 / 1000f * dm.heightPixels)
+            val stroke = GestureDescription.StrokeDescription(path, 0, ms.coerceIn(60, 3000).toLong())
+            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    // 无障碍截屏（Android 11+，不需要 MediaProjection；个别页面禁止截屏会返回 null）
+    @Volatile
+    var lastShotAt: Long = 0L
+        private set
+
+    fun captureJpeg(maxDim: Int = 1280, quality: Int = 60): ByteArray? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val latch = CountDownLatch(1)
+        var shot: Bitmap? = null
+        try {
+            val cb = object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                    var hb: HardwareBuffer? = null
+                    try {
+                        hb = screenshot.hardwareBuffer
+                        val b = Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
+                        if (b != null) shot = b.copy(Bitmap.Config.ARGB_8888, false)
+                    } catch (_: Throwable) {
+                    } finally {
+                        try {
+                            hb?.close()
+                        } catch (_: Throwable) {
+                        }
+                        latch.countDown()
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    latch.countDown()
+                }
+            }
+            val direct = java.util.concurrent.Executor { r -> r.run() }
+            takeScreenshot(Display.DEFAULT_DISPLAY, direct, cb)
+        } catch (_: Throwable) {
+            return null
+        }
+        try {
+            latch.await(2500, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+        }
+        val src = shot ?: return null
+        return try {
+            val w = src.width
+            val h = src.height
+            if (w <= 0 || h <= 0) return null
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(w, h))
+            val out = if (scale < 1f) Bitmap.createScaledBitmap(src, (w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), true) else src
+            val baos = ByteArrayOutputStream()
+            out.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 90), baos)
+            if (out !== src) out.recycle()
+            src.recycle()
+            lastShotAt = SystemClock.uptimeMillis()
+            baos.toByteArray()
+        } catch (_: Throwable) {
+            null
         }
     }
 

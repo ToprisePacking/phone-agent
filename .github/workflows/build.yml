@@ -47,8 +47,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view v0.4.2 >/dev/null 2>&1 || gh release create v0.4.2 --title "v0.4.2 内测版" --notes "v0.4.2：语音改用 DeepSeek 官方语音识别（POST /v1/tools/asr，直接用已填的 DeepSeek Key，零配置）；填了自定义 ASR 接口的仍优先；都没有才回退手机自带引擎。"  
-          gh release upload v0.4.2 dist/phone-agent-debug.apk --clobber
+          gh release view v0.5.0 >/dev/null 2>&1 || gh release create v0.5.0 --title "v0.5.0 内测版" --notes "v0.5.0：看图操作（每步无障碍截屏 1280 JPEG 发给视觉模型）+ 新增 tap/swipe 归一化坐标动作（支持长按、滑动）；看图模式失败自动退回纯文字；受限操作确认默认恢复为开启；对标 DSH-GO 的看屏/操作/确认思路。"   
+          gh release upload v0.5.0 dist/phone-agent-debug.apk --clobber
 
       - name: Publish build log on failure
         if: failure()

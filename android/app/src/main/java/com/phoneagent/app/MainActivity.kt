@@ -50,6 +50,7 @@ class MainActivity : Activity() {
     private lateinit var asrModelInput: EditText
     private lateinit var barToggle: CheckBox
     private lateinit var gateToggle: CheckBox
+    private lateinit var visionToggle: CheckBox
     private var loadingPrefs = false
 
     private var voiceMode = 0 // 0=空闲 1=录音（ASR 接口） 2=系统语音识别
@@ -173,7 +174,7 @@ class MainActivity : Activity() {
         root.addView(title)
 
         val sub = TextView(this).apply {
-            text = "填自己的 Key，让手机替你操作。v0.4.2 内测版"
+            text = "填自己的 Key，让手机替你操作。v0.5.0 内测版（文字界面 + 看图点屏）"
             textSize = 13f
             setTextColor(0xFF6B7280.toInt())
         }
@@ -317,7 +318,7 @@ class MainActivity : Activity() {
         card3.addView(row, topMargin(10))
 
         gateToggle = CheckBox(this).apply {
-            text = "受限操作先问我（发送/支付/授权/删除/密码/验证码/安装等弹窗确认）—— 默认关闭：全部直接执行，方便测试"
+            text = "受限操作先问我（发送/支付/授权/删除/密码/验证码/安装/坐标点击等弹窗确认，默认开；批量测试时可临时关掉）"
             textSize = 13f
             setTextColor(0xFF111827.toInt())
             setPadding(0, dp(8), 0, 0)
@@ -325,9 +326,22 @@ class MainActivity : Activity() {
         gateToggle.setOnCheckedChangeListener { _, checked ->
             if (loadingPrefs) return@setOnCheckedChangeListener
             Prefs.setGateEnabled(this, checked)
-            toast(if (checked) "已开启：受限操作会弹窗等你点「继续执行」" else "已关闭：受限操作不再弹窗，全部直接执行")
+            toast(if (checked) "已开启：重要操作会弹窗等你点「继续执行」" else "已关闭：受限操作不再弹窗，全部直接执行")
         }
         card3.addView(gateToggle, topMargin(2))
+
+        visionToggle = CheckBox(this).apply {
+            text = "看图操作（每步截屏发给模型，能点截图里的任意位置：游戏/自绘界面/图片按钮；模型不支持图片时自动退回纯文字）"
+            textSize = 13f
+            setTextColor(0xFF111827.toInt())
+            setPadding(0, dp(4), 0, 0)
+        }
+        visionToggle.setOnCheckedChangeListener { _, checked ->
+            if (loadingPrefs) return@setOnCheckedChangeListener
+            Prefs.setVisionEnabled(this, checked)
+            toast(if (checked) "已开启看图操作（需 Android 11+）" else "已关闭看图操作：只用文字界面")
+        }
+        card3.addView(visionToggle, topMargin(2))
 
         // 4. 日志
         val card4 = card()
@@ -343,7 +357,7 @@ class MainActivity : Activity() {
         card4.addView(logView)
 
         val foot = TextView(this).apply {
-            text = "安全说明：勾选上方「受限操作先问我」后，遇到支付、密码、发送、授权、删除、安装等敏感操作会弹窗等你点「继续执行」；不勾选则全部直接执行（当前为测试模式，谨慎用于真实支付场景）。"
+            text = "安全说明：默认勾选「受限操作先问我」——支付、发送、授权、删除、安装、密码/验证码，以及目标不明确的坐标点按/滑动，都会弹窗等你点「继续执行」（30 秒不点算取消）。批量测试时可临时取消勾选，测试完建议勾回。"
             textSize = 12f
             setTextColor(0xFF6B7280.toInt())
         }
@@ -364,6 +378,7 @@ class MainActivity : Activity() {
         asrModelInput.setText(Prefs.getAsrModel(this))
         barToggle.isChecked = Prefs.isBarEnabled(this)
         gateToggle.isChecked = Prefs.isGateEnabled(this)
+        visionToggle.isChecked = Prefs.isVisionEnabled(this)
 
         providerGroup.setOnCheckedChangeListener { _, checkedId ->
             val o = checkedId == rbOpenai.id

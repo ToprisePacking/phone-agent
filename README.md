@@ -1,4 +1,4 @@
-# 替你点 · 手机版 AI 操控手机（v0.4.2 内测）
+# 替你点 · 手机版 AI 操控手机（v0.5.0 内测）
 
 借鉴 [skyphone](https://github.com/qybaihe/skyphone) 与 [freefall](https://github.com/walidboulanouar/freefall) 的思路，做成安卓手机上直接运行的版本：
 
@@ -39,7 +39,15 @@
 - 想恢复安全模式：在 App 里把「受限操作先问我」勾上即可，勾上后恢复原来的弹窗确认（30 秒不点算取消）。
 - 开关存 `Prefs` 的 `gate_on`（默认 `false`）；引擎运行中每次启动任务读取一次。
 
-### v0.4.2 新增：语音改用 DeepSeek 官方语音识别（零配置）
+### v0.5.0 新增：看图操作 + 坐标动作（对标 Skydive 的"看屏→操作"）
+
+- **每步截屏**：无障碍服务取当前屏幕（`AccessibilityService.takeScreenshot`，Android 11+，不需要 MediaProjection/录屏授权），缩到长边 ≤1280 的 JPEG（q60）随消息发给模型（OpenAI 兼容 `image_url` data URI）。
+- **新动作**：`{"action":"tap","x":500,"y":820}`、`tap` 加 `"long":true` 长按、`{"action":"swipe","x1":..,"y1":..,"x2":..,"y2":..,"ms":300}`；坐标是 **0~1000 归一化**（左上 (0,0)→右下 (1000,1000)），服务端换算成屏幕像素后用 `dispatchGesture` 执行。
+- **回退**：模型不支持图片/返回 4xx → 自动记日志并退回纯文字界面继续跑；Android 10 及以下或截不到屏 → 直接文字模式。
+- **开关**：指令区「看图操作」（`Prefs.vision_on`，默认开）。关闭后就是 v0.4.2 的纯文字 UI 树模式。
+- **安全**：`gate_on` 默认恢复为开启（`true`）——发送/支付/授权/删除/密码/验证码，以及**目标不明确的坐标点按/滑动**都会弹窗等用户点「继续执行」；批量测试时可在 App 里临时取消勾选。
+
+## v0.4.2 新增：语音改用 DeepSeek 官方语音识别（零配置）
 
 - DeepSeek API 已开放独立 ASR 接口：`POST https://api.deepseek.com/v1/tools/asr`（multipart 字段 `file`；16 位 PCM WAV 或 Ogg Opus；≤8 MiB；≤120 秒；返回 `{text, duration_ms, request_id}`；限时价 0.39 元/小时音频）。
 - 本版路由（App 内语音与顶部条一致，`VoiceUtil.route`）：

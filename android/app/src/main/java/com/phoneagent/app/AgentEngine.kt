@@ -160,7 +160,8 @@ object AgentEngine {
         if (cfg.apiKey.isBlank()) throw IllegalStateException("没有填 API Key")
 
         val gateOn = Prefs.isGateEnabled(app)
-        val system = systemPrompt(gateOn)
+        var visionUsable = Prefs.isVisionEnabled(app)
+        val system = systemPrompt(gateOn, visionUsable)
         val done = ArrayList<String>()
         val supplements = ArrayList<String>()
 
@@ -226,8 +227,37 @@ object AgentEngine {
                 append("\n请只输出下一步动作的 JSON：")
             }
 
-            svc.showOverlay("第 $step 步 · 思考中…")
-            val raw = LlmClient.chat(cfg, system, user)
+            svc.showOverlay("第 $step 步 · ${if (visionUsable) "看图思考中…" else "思考中…"}")
+            var shotB64: String? = null
+            if (visionUsable) {
+                val jpeg = svc.captureJpeg()
+                if (jpeg == null) {
+                    visionUsable = false
+                    AgentLog.log("截不到屏（需 Android 11+ 且系统未限制），本任务只用文字界面")
+                } else {
+                    shotB64 = try {
+                        android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+            }
+            val raw: String = if (shotB64 != null) {
+                try {
+                    LlmClient.chatVision(cfg, system, user + "\n（本条消息附带当前屏幕截图；坐标动作 x、y 用 0~1000 归一化：左上 (0,0)，右下 (1000,1000)）", shotB64)
+                } catch (t: Throwable) {
+                    val msg = t.message ?: ""
+                    if (msg.contains("返回 4") || msg.contains("image")) {
+                        visionUsable = false
+                        AgentLog.log("模型不支持看图或图片被拒（${msg.take(90)}），后续只用文字界面")
+                        LlmClient.chat(cfg, system, user)
+                    } else {
+                        throw t
+                    }
+                }
+            } else {
+                LlmClient.chat(cfg, system, user)
+            }
             val action = parseAction(raw)
             if (action == null) {
                 AgentLog.log("模型输出不是合法 JSON：" + raw.replace("\n", " ").take(160))
@@ -275,6 +305,45 @@ object AgentEngine {
                         } else {
                             svc.showOverlay("第 $step 步 · 输入文字")
                             result = if (svc.inputText(entry, text)) "成功" else "失败：输入无响应"
+                        }
+                    }
+                }
+
+                "tap" -> {
+                    val nx = action.optDouble("x", -1.0)
+                    val ny = action.optDouble("y", -1.0)
+                    val isLong = action.optBoolean("long", false)
+                    summary = "${if (isLong) "长按" else "点击"}坐标 (${nx.toInt()}, ${ny.toInt()})"
+                    if (nx.isNaN() || ny.isNaN() || nx < 0 || nx > 1000 || ny < 0 || ny > 1000) {
+                        result = "失败：x、y 必须是 0~1000 的数字"
+                    } else {
+                        val risk = if (gateOn) "坐标手势（目标不明确）" else null
+                        if (risk != null && !confirmRisk(svc, "要${if (isLong) "长按" else "点击"}屏幕坐标 (${nx.toInt()}, ${ny.toInt()})", risk)) {
+                            terminal = "已取消（$risk）"
+                        } else {
+                            svc.showOverlay("第 $step 步 · ${if (isLong) "长按" else "点击"} (${nx.toInt()}, ${ny.toInt()})")
+                            result = if (svc.tapNormalized(nx.toFloat(), ny.toFloat(), isLong)) "成功" else "失败：手势未发出"
+                        }
+                    }
+                }
+
+                "swipe" -> {
+                    val x1 = action.optDouble("x1", -1.0)
+                    val y1 = action.optDouble("y1", -1.0)
+                    val x2 = action.optDouble("x2", -1.0)
+                    val y2 = action.optDouble("y2", -1.0)
+                    val ms = action.optInt("ms", 300)
+                    summary = "滑动 (${x1.toInt()},${y1.toInt()}) → (${x2.toInt()},${y2.toInt()})"
+                    if (x1.isNaN() || y1.isNaN() || x2.isNaN() || y2.isNaN() ||
+                        x1 < 0 || x1 > 1000 || y1 < 0 || y1 > 1000 || x2 < 0 || x2 > 1000 || y2 < 0 || y2 > 1000) {
+                        result = "失败：坐标必须是 0~1000 的数字"
+                    } else {
+                        val risk = if (gateOn) "坐标手势（目标不明确）" else null
+                        if (risk != null && !confirmRisk(svc, "要从 (${x1.toInt()}, ${y1.toInt()}) 滑到 (${x2.toInt()}, ${y2.toInt()})", risk)) {
+                            terminal = "已取消（$risk）"
+                        } else {
+                            svc.showOverlay("第 $step 步 · 滑动")
+                            result = if (svc.swipeNormalized(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), ms)) "成功" else "失败：手势未发出"
                         }
                     }
                 }
@@ -328,7 +397,7 @@ object AgentEngine {
 
                 else -> {
                     summary = "未知动作 $name"
-                    result = "失败：不认识的 action，只允许 click/type/scroll/back/home/open_app/wait/done/ask"
+                    result = "失败：不认识的 action，只允许 click/type/tap/swipe/scroll/back/home/open_app/wait/done/ask"
                 }
             }
 
@@ -427,16 +496,20 @@ object AgentEngine {
         }
     }
 
-    private fun systemPrompt(gateOn: Boolean): String = """
+    private fun systemPrompt(gateOn: Boolean, visionOn: Boolean): String = """
 你是安卓手机操作助手。你会收到当前屏幕的元素列表，每行格式：
 [编号] 文字 标记
 标记：点=可点击  填=可输入文字  滚=可滑动  √=已选中  □=可勾选
 没有标记的纯文字是屏幕内容（只能读）；要操作它，请点相邻带「点」的元素。
+${if (visionOn) "这条消息还附带一张当前屏幕的截图（1280 宽 JPEG）。截图和文字列表描述的是同一个屏幕：文字列表用来精确找编号元素，截图用来看布局、图片、图标和文字列表读不到的内容。" else ""}
 
 你每次只输出一个 JSON 对象，代表一步动作。不要输出任何解释，不要用 Markdown 代码块。
 可用动作：
 {"action":"click","id":编号}
 {"action":"type","id":编号,"text":"要输入的内容"}
+{"action":"tap","x":500,"y":820}
+{"action":"tap","x":500,"y":820,"long":true}
+{"action":"swipe","x1":500,"y1":800,"x2":500,"y2":300,"ms":300}
 {"action":"scroll","direction":"down"}
 {"action":"back"}
 {"action":"home"}
@@ -444,6 +517,7 @@ object AgentEngine {
 {"action":"wait","seconds":2}
 {"action":"done","text":"一句话说明结果"}
 {"action":"ask","text":"需要用户做什么"}
+tap / swipe 的 x、y 是 0~1000 的归一化坐标：屏幕左上角 (0,0)，右下角 (1000,1000)，x 向右增大，y 向下增大。
 
 规则：
 1. 每次只做一步，做完会给你新的屏幕元素列表。
@@ -455,9 +529,12 @@ object AgentEngine {
 7. 复杂目标先在脑子里拆成 2~3 段路线（例如：打开微信 → 搜索联系人 → 发消息），每次动作都要向目标推进一步。
 8. 出现权限/确认弹窗时先处理弹窗（如 允许 / 仅在使用时允许 / 我知道了）；系统可能会弹确认框请用户确认，按提示点继续即可。
 9. 目标完成后必须输出 done，text 用一句话说清结果。
-10. ${if (gateOn) "需要密码、支付、验证码、人脸等必须由人完成的事，输出 ask 说明原因；不要尝试绕过。" else "当前「受限操作确认」已关闭：发送、支付、下单、授权、允许、安装、删除、密码框、验证码等都由你直接操作，不要因为这些暂停，也不要输出 ask；只在确实需要人（如人脸识别、指纹）时才 ask。"}
+10. ${if (gateOn) "发送、支付、授权、删除、密码框、验证码等重要操作照常执行，执行前系统会自动弹出确认框让用户点「继续执行」或「取消」，不要因为这些停下来；只有人脸、指纹等必须本人完成的才输出 ask。" else "当前「受限操作确认」已关闭：发送、支付、下单、授权、允许、安装、删除、密码框、验证码等都由你直接操作，不要因为这些暂停，也不要输出 ask；只在确实需要人（如人脸识别、指纹）时才 ask。"}
 11. 用户消息里有「剩余步数」。剩余 <= 3 时，尽快 done 或 ask，不要开始新的复杂步骤。
 12. 用最少的步骤完成目标。
 13. 如果「用户补充要求」不为空，它是用户中途插进来改主意或加条件：按补充要求调整后续动作；已经做完的合理步骤不用重做。补充要求不需要你用 click/type 去界面里找，直接按它改变计划即可。
+14. 点按优先级：能用列表里的编号元素（click / type）就用编号——最准；列表里没有目标，或页面几乎没有文字元素（游戏、画布、自绘界面、图片按钮），或编号元素点了没反应时，用截图 + tap / swipe 坐标动作。坐标要对照截图仔细估算中心点（弹窗、按钮、复选框、输入框都行）。
+15. 用 swipe 可以滚动截图里看到的列表或翻页：往下看内容就手指从下往上滑（如 x1=500,y1=800 → x2=500,y2=300）；左右滑屏同理。一次没变化就换起点/终点或改用 scroll。
+16. 坐标动作执行后，下一步的截图/界面会告诉你结果；如果界面没变化，不要重复同一个坐标，先重新看截图定位。坐标动作不要用来点付款、删除等敏感按钮，除非用户目标明确要求（系统会弹确认框）。
     """.trimIndent()
 }
