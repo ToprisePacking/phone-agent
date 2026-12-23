@@ -47,8 +47,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view v0.4.0 >/dev/null 2>&1 || gh release create v0.4.0 --title "v0.4.0 内测版" --notes "v0.4.0：顶部常驻语音条（退出 App 也在，点「说」下指令，任务中说话=补充要求）；App 内语音状态可见；语音识别路径重构，支持任务运行中补充。"
-          gh release upload v0.4.0 dist/phone-agent-debug.apk --clobber
+          gh release view v0.4.1 >/dev/null 2>&1 || gh release create v0.4.1 --title "v0.4.1 内测版" --notes "v0.4.1：新增「受限操作先问我」开关，默认关闭（发送/授权/支付/密码/验证码/删除/安装等不再弹窗、模型也不再 ask，全部直接执行）方便测试；可在 App 指令区重新勾选开启。" 
+          gh release upload v0.4.1 dist/phone-agent-debug.apk --clobber
 
       - name: Publish build log on failure
         if: failure()

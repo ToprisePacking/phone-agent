@@ -60,4 +60,11 @@ object Prefs {
     fun setBarEnabled(c: Context, v: Boolean) {
         sp(c).edit().putBoolean("bar_on", v).apply()
     }
+
+    // 受限操作确认开关：false（默认）= 发送/支付/授权/密码等不弹窗直接执行；true = 先弹窗等确认
+    fun isGateEnabled(c: Context): Boolean = sp(c).getBoolean("gate_on", false)
+
+    fun setGateEnabled(c: Context, v: Boolean) {
+        sp(c).edit().putBoolean("gate_on", v).apply()
+    }
 }

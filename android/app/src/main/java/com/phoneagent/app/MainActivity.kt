@@ -49,6 +49,7 @@ class MainActivity : Activity() {
     private lateinit var asrKeyInput: EditText
     private lateinit var asrModelInput: EditText
     private lateinit var barToggle: CheckBox
+    private lateinit var gateToggle: CheckBox
     private var loadingPrefs = false
 
     private var voiceMode = 0 // 0=空闲 1=录音（ASR 接口） 2=系统语音识别
@@ -172,7 +173,7 @@ class MainActivity : Activity() {
         root.addView(title)
 
         val sub = TextView(this).apply {
-            text = "填自己的 Key，让手机替你操作。v0.4.0 内测版"
+            text = "填自己的 Key，让手机替你操作。v0.4.1 内测版"
             textSize = 13f
             setTextColor(0xFF6B7280.toInt())
         }
@@ -315,6 +316,19 @@ class MainActivity : Activity() {
         row.addView(runBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         card3.addView(row, topMargin(10))
 
+        gateToggle = CheckBox(this).apply {
+            text = "受限操作先问我（发送/支付/授权/删除/密码/验证码/安装等弹窗确认）—— 默认关闭：全部直接执行，方便测试"
+            textSize = 13f
+            setTextColor(0xFF111827.toInt())
+            setPadding(0, dp(8), 0, 0)
+        }
+        gateToggle.setOnCheckedChangeListener { _, checked ->
+            if (loadingPrefs) return@setOnCheckedChangeListener
+            Prefs.setGateEnabled(this, checked)
+            toast(if (checked) "已开启：受限操作会弹窗等你点「继续执行」" else "已关闭：受限操作不再弹窗，全部直接执行")
+        }
+        card3.addView(gateToggle, topMargin(2))
+
         // 4. 日志
         val card4 = card()
         root.addView(card4, topMargin(12))
@@ -329,7 +343,7 @@ class MainActivity : Activity() {
         card4.addView(logView)
 
         val foot = TextView(this).apply {
-            text = "安全说明：遇到支付、密码、发送给他人、删除、授权、安装等敏感操作会自动暂停，交给人工确认。"
+            text = "安全说明：勾选上方「受限操作先问我」后，遇到支付、密码、发送、授权、删除、安装等敏感操作会弹窗等你点「继续执行」；不勾选则全部直接执行（当前为测试模式，谨慎用于真实支付场景）。"
             textSize = 12f
             setTextColor(0xFF6B7280.toInt())
         }
@@ -349,6 +363,7 @@ class MainActivity : Activity() {
         asrKeyInput.setText(Prefs.getAsrKey(this))
         asrModelInput.setText(Prefs.getAsrModel(this))
         barToggle.isChecked = Prefs.isBarEnabled(this)
+        gateToggle.isChecked = Prefs.isGateEnabled(this)
 
         providerGroup.setOnCheckedChangeListener { _, checkedId ->
             val o = checkedId == rbOpenai.id

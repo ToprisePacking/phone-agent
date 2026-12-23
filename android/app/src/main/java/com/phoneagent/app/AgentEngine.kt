@@ -159,7 +159,8 @@ object AgentEngine {
         val cfg = LlmClient.config(app)
         if (cfg.apiKey.isBlank()) throw IllegalStateException("没有填 API Key")
 
-        val system = systemPrompt()
+        val gateOn = Prefs.isGateEnabled(app)
+        val system = systemPrompt(gateOn)
         val done = ArrayList<String>()
         val supplements = ArrayList<String>()
 
@@ -251,7 +252,7 @@ object AgentEngine {
                     if (entry == null) {
                         result = "失败：没有编号 $id 的元素"
                     } else {
-                        val risk = riskReason(entry)
+                        val risk = if (gateOn) riskReason(entry) else null
                         if (risk != null && !confirmRisk(svc, "要点「${label.take(20)}」", risk)) {
                             terminal = "已取消（$risk）"
                         } else {
@@ -268,7 +269,7 @@ object AgentEngine {
                     } else if (text.isEmpty()) {
                         result = "失败：没有给出要输入的内容"
                     } else {
-                        val risk = riskReason(entry)
+                        val risk = if (gateOn) riskReason(entry) else null
                         if (risk != null && !confirmRisk(svc, "要在「${labelOf(entry).take(16)}」输入", risk)) {
                             terminal = "已取消（$risk）"
                         } else {
@@ -426,7 +427,7 @@ object AgentEngine {
         }
     }
 
-    private fun systemPrompt(): String = """
+    private fun systemPrompt(gateOn: Boolean): String = """
 你是安卓手机操作助手。你会收到当前屏幕的元素列表，每行格式：
 [编号] 文字 标记
 标记：点=可点击  填=可输入文字  滚=可滑动  √=已选中  □=可勾选
@@ -454,7 +455,7 @@ object AgentEngine {
 7. 复杂目标先在脑子里拆成 2~3 段路线（例如：打开微信 → 搜索联系人 → 发消息），每次动作都要向目标推进一步。
 8. 出现权限/确认弹窗时先处理弹窗（如 允许 / 仅在使用时允许 / 我知道了）；系统可能会弹确认框请用户确认，按提示点继续即可。
 9. 目标完成后必须输出 done，text 用一句话说清结果。
-10. 需要密码、支付、验证码、人脸等必须由人完成的事，输出 ask 说明原因；不要尝试绕过。
+10. ${if (gateOn) "需要密码、支付、验证码、人脸等必须由人完成的事，输出 ask 说明原因；不要尝试绕过。" else "当前「受限操作确认」已关闭：发送、支付、下单、授权、允许、安装、删除、密码框、验证码等都由你直接操作，不要因为这些暂停，也不要输出 ask；只在确实需要人（如人脸识别、指纹）时才 ask。"}
 11. 用户消息里有「剩余步数」。剩余 <= 3 时，尽快 done 或 ask，不要开始新的复杂步骤。
 12. 用最少的步骤完成目标。
 13. 如果「用户补充要求」不为空，它是用户中途插进来改主意或加条件：按补充要求调整后续动作；已经做完的合理步骤不用重做。补充要求不需要你用 click/type 去界面里找，直接按它改变计划即可。
