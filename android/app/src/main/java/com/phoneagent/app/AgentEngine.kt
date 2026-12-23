@@ -46,6 +46,9 @@ object AgentEngine {
     private val running = AtomicBoolean(false)
     private val stopFlag = AtomicBoolean(false)
 
+    @Volatile
+    private var pendingSupplement: String = ""
+
     fun isRunning(): Boolean = running.get()
 
     fun requestStop() {
@@ -53,6 +56,16 @@ object AgentEngine {
             stopFlag.set(true)
             AgentLog.log("收到停止指令")
         }
+    }
+
+    // 任务运行中用户用顶部条语音补充要求：不清空进度，从下一步起并入目标
+    fun supplement(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        synchronized(this) {
+            pendingSupplement = if (pendingSupplement.isBlank()) t else pendingSupplement + "；" + t
+        }
+        AgentLog.log("收到补充要求：$t")
     }
 
     fun start(ctx: Context, goal: String) {
@@ -148,6 +161,7 @@ object AgentEngine {
 
         val system = systemPrompt()
         val done = ArrayList<String>()
+        val supplements = ArrayList<String>()
 
         AgentLog.log("开始：$goal（${cfg.provider} / ${cfg.model}）")
         svc.showOverlay("开始：$goal")
@@ -174,6 +188,13 @@ object AgentEngine {
                 return
             }
             step++
+            // 取走运行中收到的补充要求（用户语音说的）
+            val sup = synchronized(this) {
+                val s = pendingSupplement
+                pendingSupplement = ""
+                s
+            }
+            if (sup.isNotEmpty()) supplements.add(sup)
             if (snap.text == lastText) sameCount++ else sameCount = 0
             lastText = snap.text
             if (sameCount >= 4) {
@@ -186,6 +207,11 @@ object AgentEngine {
             currentPkg = snap.pkg
             val user = buildString {
                 append("用户目标：").append(goal).append("\n\n")
+                if (supplements.isNotEmpty()) {
+                    append("用户补充要求（最新指示，优先级高于原目标；与原目标冲突时按补充要求做）：\n")
+                    for (s in supplements.takeLast(6)) append("- ").append(s).append('\n')
+                    append("\n")
+                }
                 append("当前屏幕：\n").append(snap.text.take(6000))
                 append("\n已执行的动作：\n")
                 if (done.isEmpty()) {
@@ -431,5 +457,6 @@ object AgentEngine {
 10. 需要密码、支付、验证码、人脸等必须由人完成的事，输出 ask 说明原因；不要尝试绕过。
 11. 用户消息里有「剩余步数」。剩余 <= 3 时，尽快 done 或 ask，不要开始新的复杂步骤。
 12. 用最少的步骤完成目标。
+13. 如果「用户补充要求」不为空，它是用户中途插进来改主意或加条件：按补充要求调整后续动作；已经做完的合理步骤不用重做。补充要求不需要你用 click/type 去界面里找，直接按它改变计划即可。
     """.trimIndent()
 }

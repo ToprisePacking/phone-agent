@@ -54,4 +54,10 @@ object Prefs {
     fun setVoiceEngine(c: Context, v: String) {
         sp(c).edit().putString("voice_engine", v).apply()
     }
+
+    fun isBarEnabled(c: Context): Boolean = sp(c).getBoolean("bar_on", true)
+
+    fun setBarEnabled(c: Context, v: Boolean) {
+        sp(c).edit().putBoolean("bar_on", v).apply()
+    }
 }

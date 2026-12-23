@@ -2,7 +2,6 @@ package com.phoneagent.app
 
 import android.Manifest
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -21,6 +20,7 @@ import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -48,6 +48,8 @@ class MainActivity : Activity() {
     private lateinit var asrBaseInput: EditText
     private lateinit var asrKeyInput: EditText
     private lateinit var asrModelInput: EditText
+    private lateinit var barToggle: CheckBox
+    private var loadingPrefs = false
 
     private var voiceMode = 0 // 0=空闲 1=录音（ASR 接口） 2=系统语音识别
     private var audioRecord: AudioRecord? = null
@@ -75,6 +77,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshStatus()
+        // 无障碍服务已连上时，同步一次顶部常驻条的开关状态
+        AgentAccessibilityService.instance?.applyBarSetting()
     }
 
     override fun onDestroy() {
@@ -168,7 +172,7 @@ class MainActivity : Activity() {
         root.addView(title)
 
         val sub = TextView(this).apply {
-            text = "填自己的 Key，让手机替你操作。v0.1.0 内测版"
+            text = "填自己的 Key，让手机替你操作。v0.4.0 内测版"
             textSize = 13f
             setTextColor(0xFF6B7280.toInt())
         }
@@ -258,6 +262,21 @@ class MainActivity : Activity() {
             setTextColor(0xFF6B7280.toInt())
         }
         cardV.addView(vTip, topMargin(4))
+
+        barToggle = CheckBox(this).apply {
+            text = "顶部常驻语音条（退出 App 后屏幕顶部仍显示：点「说」直接下指令；任务运行中说话 = 补充要求）"
+            textSize = 13f
+            setTextColor(0xFF111827.toInt())
+            setPadding(0, dp(6), 0, 0)
+        }
+        barToggle.setOnCheckedChangeListener { _, checked ->
+            if (loadingPrefs) return@setOnCheckedChangeListener
+            Prefs.setBarEnabled(this, checked)
+            AgentAccessibilityService.instance?.applyBarSetting()
+            toast(if (checked) "顶部语音条已打开（需已开启无障碍）" else "顶部语音条已关闭")
+        }
+        cardV.addView(barToggle, topMargin(4))
+
         asrBaseInput = input("ASR 接口地址（可留空）")
         asrBaseInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         cardV.addView(asrBaseInput, topMargin(8))
@@ -318,6 +337,7 @@ class MainActivity : Activity() {
     }
 
     private fun loadPrefs() {
+        loadingPrefs = true
         val provider = Prefs.getProvider(this)
         val openai = provider == "openai"
         rbOpenai.isChecked = openai
@@ -328,6 +348,7 @@ class MainActivity : Activity() {
         asrBaseInput.setText(Prefs.getAsrBase(this))
         asrKeyInput.setText(Prefs.getAsrKey(this))
         asrModelInput.setText(Prefs.getAsrModel(this))
+        barToggle.isChecked = Prefs.isBarEnabled(this)
 
         providerGroup.setOnCheckedChangeListener { _, checkedId ->
             val o = checkedId == rbOpenai.id
@@ -335,6 +356,7 @@ class MainActivity : Activity() {
             modelInput.setText(if (o) "gpt-4o-mini" else "deepseek-chat")
             baseInput.setText(if (o) "https://api.openai.com/v1" else "https://api.deepseek.com")
         }
+        loadingPrefs = false
     }
 
     private fun refreshStatus() {
@@ -352,9 +374,9 @@ class MainActivity : Activity() {
             voiceStatus.setTextColor(0xFF374151.toInt())
             return
         }
-        val comp = pickVoiceComponent()
+        val comp = VoiceUtil.pickComponent(this)
         if (comp != null) {
-            voiceStatus.text = "当前方式：手机自带语音引擎（${labelOfComponent(comp)}），不需要谷歌"
+            voiceStatus.text = "当前方式：手机自带语音引擎（${VoiceUtil.labelOf(this, comp)}），不需要谷歌"
             voiceStatus.setTextColor(0xFF374151.toInt())
         } else {
             voiceStatus.text = "没找到非谷歌的系统语音引擎：请在下面填一个 ASR 接口（如硅基流动）"
@@ -414,49 +436,28 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun systemVoiceCandidates(): List<ComponentName> {
-        return try {
-            packageManager.queryIntentServices(Intent("android.speech.RecognitionService"), 0)
-                .mapNotNull { ri -> ri.serviceInfo?.let { ComponentName(it.packageName, it.name) } }
-        } catch (_: Throwable) {
-            emptyList()
+    // 识别结果落点：空闲 → 填进输入框；任务运行中 → 作为补充要求发给正在跑的引擎
+    private fun deliverVoiceText(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) {
+            voiceStatus.text = "没听清，再说一次"
+            voiceStatus.setTextColor(0xFFDC2626.toInt())
+            return
         }
-    }
-
-    private fun isGooglePackage(pkg: String): Boolean {
-        val p = pkg.lowercase()
-        return p.contains("google") || p.contains("android.vending") || p.contains("gms")
-    }
-
-    private fun pickVoiceComponent(): ComponentName? {
-        val nonGoogle = systemVoiceCandidates().filter { !isGooglePackage(it.packageName) }
-        val cached = Prefs.getVoiceEngine(this)
-        if (cached.isNotEmpty()) {
-            val c = nonGoogle.firstOrNull { it.flattenToString() == cached || it.flattenToShortString() == cached }
-            if (c != null) return c
+        if (AgentEngine.isRunning()) {
+            AgentEngine.supplement(t)
+            voiceStatus.text = "已补充：$t"
+        } else {
+            goalInput.setText(t)
+            voiceStatus.text = "已识别：$t"
         }
-        val chosen = nonGoogle.firstOrNull() ?: return null
-        Prefs.setVoiceEngine(this, chosen.flattenToString())
-        return chosen
-    }
-
-    private fun labelOfComponent(c: ComponentName): String {
-        return try {
-            val ri = packageManager.resolveService(Intent("android.speech.RecognitionService").setComponent(c), 0)
-            ri?.loadLabel(packageManager)?.toString()?.takeIf { it.isNotBlank() } ?: c.packageName
-        } catch (_: Throwable) {
-            c.packageName
-        }
+        voiceStatus.setTextColor(0xFF059669.toInt())
     }
 
     private fun startVoice() {
         if (!ensureMicPermission()) return
         if (voiceMode != 0) {
             stopVoice()
-            return
-        }
-        if (AgentEngine.isRunning()) {
-            toast("任务执行中，先等它结束再说话")
             return
         }
         Prefs.setAsrBase(this, asrBaseInput.text.toString().trim())
@@ -502,7 +503,7 @@ class MainActivity : Activity() {
         audioRecord = r
         voiceMode = 1
         voiceBtn.text = "停止并识别"
-        voiceStatus.text = "正在听……说完再点一次"
+        voiceStatus.text = if (AgentEngine.isRunning()) "正在听……（任务运行中，说完作为补充要求）" else "正在听……说完再点一次「停止并识别」"
         voiceStatus.setTextColor(0xFF2563EB.toInt())
         Thread {
             val buf = ShortArray(1600)
@@ -546,17 +547,8 @@ class MainActivity : Activity() {
         val model = Prefs.getAsrModel(this)
         Thread {
             try {
-                val text = AsrClient.transcribe(base, key, model, wavBytes(pcm))
-                runOnUiThread {
-                    if (text.isBlank()) {
-                        voiceStatus.text = "没听清，再说一次"
-                        voiceStatus.setTextColor(0xFFDC2626.toInt())
-                    } else {
-                        goalInput.setText(text)
-                        voiceStatus.text = "已识别：$text"
-                        voiceStatus.setTextColor(0xFF059669.toInt())
-                    }
-                }
+                val text = AsrClient.transcribe(base, key, model, VoiceUtil.wavBytes(pcm))
+                runOnUiThread { deliverVoiceText(text) }
             } catch (t: Throwable) {
                 runOnUiThread {
                     voiceStatus.text = "识别失败：${t.message ?: "网络错误"}"
@@ -566,27 +558,8 @@ class MainActivity : Activity() {
         }.apply { name = "voice-asr" }.start()
     }
 
-    private fun wavBytes(pcm: ByteArray): ByteArray {
-        val b = ByteBuffer.allocate(44 + pcm.size).order(ByteOrder.LITTLE_ENDIAN)
-        b.put("RIFF".toByteArray(Charsets.US_ASCII))
-        b.putInt(36 + pcm.size)
-        b.put("WAVE".toByteArray(Charsets.US_ASCII))
-        b.put("fmt ".toByteArray(Charsets.US_ASCII))
-        b.putInt(16)
-        b.putShort(1)
-        b.putShort(1)
-        b.putInt(16000)
-        b.putInt(32000)
-        b.putShort(2)
-        b.putShort(16)
-        b.put("data".toByteArray(Charsets.US_ASCII))
-        b.putInt(pcm.size)
-        b.put(pcm)
-        return b.array()
-    }
-
     private fun startSystemListening() {
-        val comp = pickVoiceComponent()
+        val comp = VoiceUtil.pickComponent(this)
         if (comp == null) {
             voiceStatus.text = "没找到非谷歌的系统语音引擎：请在下面填 ASR 接口（如硅基流动）"
             voiceStatus.setTextColor(0xFFDC2626.toInt())
@@ -603,12 +576,12 @@ class MainActivity : Activity() {
             null
         }
         if (recognizer == null) {
-            voiceStatus.text = "语音引擎启动失败：${labelOfComponent(comp)}"
+            voiceStatus.text = "语音引擎启动失败：${VoiceUtil.labelOf(this, comp)}"
             voiceStatus.setTextColor(0xFFDC2626.toInt())
             return
         }
         speechRecognizer = recognizer
-        val engineName = labelOfComponent(comp)
+        val engineName = VoiceUtil.labelOf(this, comp)
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 voiceStatus.text = "正在听……（$engineName）"
@@ -634,15 +607,8 @@ class MainActivity : Activity() {
             override fun onResults(results: Bundle?) {
                 val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val t = list?.firstOrNull().orEmpty()
-                if (t.isNotBlank()) {
-                    goalInput.setText(t)
-                    voiceStatus.text = "已识别：$t"
-                    voiceStatus.setTextColor(0xFF059669.toInt())
-                } else {
-                    voiceStatus.text = "没听清，再说一次"
-                    voiceStatus.setTextColor(0xFFDC2626.toInt())
-                }
                 resetSystemVoice()
+                deliverVoiceText(t)
             }
 
             override fun onPartialResults(partialResults: Bundle?) {}
@@ -666,6 +632,10 @@ class MainActivity : Activity() {
         }
         voiceMode = 2
         voiceBtn.text = "停止"
+        // 引擎可能不回调 onReadyForSpeech，这里立刻给出可见状态，不再只露一个系统录音标识
+        val waiting = if (AgentEngine.isRunning()) "正在听……（任务运行中，说完作为补充要求）" else "正在听……说完再点「停止」"
+        voiceStatus.text = "$waiting（$engineName）"
+        voiceStatus.setTextColor(0xFF2563EB.toInt())
     }
 
     private fun stopSystemListening() {
